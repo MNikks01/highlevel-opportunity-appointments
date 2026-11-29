@@ -73,13 +73,19 @@ export function buildApp(deps: AppDeps) {
   const limit = config.RATE_LIMIT_PER_MINUTE ?? 300;
   const windows = new Map<string, { count: number; resetAt: number }>();
   app.addHook('onRequest', async (req, reply) => {
-    if (!req.url.startsWith('/v1/') || req.url.startsWith('/v1/webhooks/')) return;
+    if (!req.url.startsWith('/v1/')) return;
     const now = Date.now();
     if (windows.size > 10_000) for (const [k, w] of windows) if (w.resetAt <= now) windows.delete(k);
-    const key = req.headers.authorization ?? req.ip;
+    // Keyed by client IP: an Authorization header is attacker-chosen until it has been verified, so keying
+    // on it would let a caller dodge the limit (and grow this map) by rotating fake values.
+    const webhook = req.url.startsWith('/v1/webhooks/');
+    const key = `${webhook ? 'wh' : 'api'}:${req.ip}`;
+    const max = webhook ? limit * 10 : limit;
+    // Fail closed rather than grow without bound under a flood of distinct addresses.
+    if (!windows.has(key) && windows.size >= 10_000) { reply.header('retry-after', 60); return reply.status(429).send({ error: 'rate_limited' }); }
     const w = windows.get(key);
     if (!w || w.resetAt <= now) { windows.set(key, { count: 1, resetAt: now + 60_000 }); return; }
-    if (++w.count > limit) {
+    if (++w.count > max) {
       reply.header('retry-after', Math.ceil((w.resetAt - now) / 1000));
       return reply.status(429).send({ error: 'rate_limited' });
     }
@@ -87,6 +93,8 @@ export function buildApp(deps: AppDeps) {
 
   app.addHook('onSend', async (_req, reply) => {
     reply.header('x-content-type-options', 'nosniff');
+    // Only honoured over HTTPS (behind the TLS-terminating proxy); harmless on plain HTTP.
+    reply.header('strict-transport-security', 'max-age=31536000; includeSubDomains');
     reply.header('x-frame-options', 'DENY');
     reply.header('referrer-policy', 'no-referrer');
     reply.header('cache-control', 'no-store');
