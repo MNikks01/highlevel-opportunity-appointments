@@ -53,7 +53,8 @@ describe('API', () => {
     const h = { authorization: `Bearer ${'k'.repeat(32)}` };
     const codes = [];
     for (let i = 0; i < 3; i++) codes.push((await a.inject({ url: '/v1/locations/loc_demo/pipelines', headers: h })).statusCode);
-    expect(codes).toEqual([200, 200, 429]);
+    // The rejected unauthenticated call above shares the bucket: one client, one limit, whatever header it sends.
+    expect(codes).toEqual([200, 429, 429]);
     expect((await a.inject({ method: 'POST', url: '/v1/webhooks/highlevel', payload: {} })).statusCode).toBe(401);
     expect((await a.inject({ url: '/' })).headers['content-security-policy']).toMatch(/script-src 'sha256-/);
   });
