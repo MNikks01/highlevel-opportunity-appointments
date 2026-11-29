@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deal appointments</title>
+<style>
+  :root { --fg: #1d2330; --muted: #4d5566; --line: #d9dee7; --bg: #f7f8fa; --accent: #1d5bd6; --ok: #1f7a45; --bad: #b42318; color-scheme: light; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; color: var(--fg); background: var(--bg); }
+  main { max-width: 1040px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 15px; margin: 24px 0 8px; }
+  p.sub { color: var(--muted); margin: 0 0 16px; }
+  .card { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 16px; overflow-x: auto; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  button, select { font: inherit; padding: 7px 12px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
+  select { background: #fff; color: var(--fg); border-color: var(--line); }
+  button.ghost { background: #fff; color: var(--accent); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; }
+  #msg { color: var(--bad); min-height: 20px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Appointments on deals</h1>
+  <p class="sub">Book a meeting for a specific opportunity. The deal keeps its meeting history, and its pipeline stage follows the meeting's outcome.</p>
+  <div class="card">
+    <div class="row">
+      <button id="seed" class="ghost">Seed sandbox</button>
+      <label for="deal">Deal</label><select id="deal"></select>
+      <button id="book">Book tomorrow 10:00</button>
+      <label for="status">Mark as</label>
+      <select id="status"><option>showed</option><option>noshow</option><option>confirmed</option><option>cancelled</option></select>
+      <button id="mark" class="ghost">Apply in HighLevel (sends webhook)</button>
+    </div>
+    <div id="msg"></div>
+  </div>
+  <h2>Deals</h2>
+  <div class="card"><table><thead><tr><th>Deal</th><th>Contact</th><th>Stage</th></tr></thead><tbody id="deals"></tbody></table></div>
+  <h2>Meetings for the selected deal</h2>
+  <div class="card"><table><thead><tr><th>Start</th><th>Status</th><th>Appointment</th><th>HighLevel status</th></tr></thead><tbody id="timeline"></tbody></table></div>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function api(path, body, extra = {}) {
+    const res = await fetch(path, body === undefined ? {} : { method: 'POST', headers: { 'content-type': 'application/json', 'x-actor': 'demo-ui', ...extra }, body: JSON.stringify(body) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || data.error || res.status);
+    return data;
+  }
+  async function guard(fn) { $('msg').textContent = ''; try { await fn(); } catch (e) { $('msg').textContent = e.message; } }
+  async function refresh() {
+    const { items } = await api('/v1/sandbox/opportunities');
+    const cur = $('deal').value;
+    $('deal').innerHTML = items.map((d) => `<option value="${esc(d.id)}">${esc(d.name)}</option>`).join('');
+    if (cur) $('deal').value = cur;
+    $('deals').innerHTML = items.slice(0, 20).map((d) => `<tr><td>${esc(d.name)}</td><td>${esc(d.contact_id)}</td><td>${esc(d.stage_id)}</td></tr>`).join('');
+    const t = await api(`/v1/locations/loc_demo/opportunities/${encodeURIComponent($('deal').value)}/bookings`);
+    $('timeline').innerHTML = t.items.map((b) => `<tr><td>${esc(new Date(b.start_time).toLocaleString())}</td><td>${esc(b.status)}${b.error ? ` (${esc(b.error)})` : ''}</td><td>${esc(b.appointment_id)}</td><td>${esc(b.appointment_status)}</td></tr>`).join('');
+    return t.items;
+  }
+  $('seed').onclick = () => guard(async () => { await api('/v1/sandbox/seed', { opportunities: 20 }); await refresh(); });
+  $('deal').onchange = () => guard(refresh);
+  $('book').onclick = () => guard(async () => {
+    const d = new Date(Date.now() + 86_400_000); d.setHours(10, 0, 0, 0);
+    await api(`/v1/locations/loc_demo/opportunities/${encodeURIComponent($('deal').value)}/bookings`, { calendarId: 'cal_sales', startTime: d.toISOString() }, { 'idempotency-key': `ui-${$('deal').value}-${d.getTime()}` });
+    for (let i = 0; i < 20; i++) { await sleep(300); const items = await refresh(); if (items[0] && items[0].status !== 'requested') break; }
+  });
+  $('mark').onclick = () => guard(async () => {
+    const items = await refresh();
+    const b = items.find((x) => x.appointment_id);
+    if (!b) throw new Error('book a meeting first');
+    await api(`/v1/sandbox/appointments/${encodeURIComponent(b.appointment_id)}/status`, { status: $('status').value });
+    await sleep(800); await refresh();
+  });
+  refresh().catch(() => {});
+</script>
+</body>
+</html>
